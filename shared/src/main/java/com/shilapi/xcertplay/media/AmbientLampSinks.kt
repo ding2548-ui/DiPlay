@@ -15,6 +15,8 @@ import com.shilapi.xcertplay.hud.BydAmbientLightPolicy
  */
 internal class BydAdbLampSink(context: Context, private val executor: java.util.concurrent.Executor,
     private val applied: (Triple<Int, Int, Int>) -> Unit) : AmbientLampSink {
+    @Volatile override var onDiagnostic: (String) -> Unit = {}
+
     private val lampSession = AmbientLampSession(
         factory = {
             val real = BydAmbientLightClient(context)
@@ -26,8 +28,14 @@ internal class BydAdbLampSink(context: Context, private val executor: java.util.
                 override fun begin(seed: BydAmbientLightPolicy.Snapshot?) = real.begin(seed?.let {
                     BydAmbientLightClient.State(it.frontColor, it.backColor, it.frontBrightness, it.backBrightness, it.area)
                 }).thenApply { BydAmbientLightPolicy.Snapshot(it.frontColor, it.backColor, it.frontBrightness, it.backBrightness, it.area) }
-                override fun apply(desired: Triple<Int, Int, Int>) = real.apply(desired.first, desired.second, desired.third).thenApply { Unit }
+                override fun apply(desired: Triple<Int, Int, Int>) = real.apply(desired.first, desired.second, desired.third).thenApply {
+                    if (!it.held) AmbientLampSession.Outcome.WRITTEN else AmbientLampSession.Outcome(held = true, lamp = it.state.let { s ->
+                        BydAmbientLightPolicy.Snapshot(s.frontColor, s.backColor, s.frontBrightness, s.backBrightness, s.area)
+                    })
+                }
+                override fun rebase() = real.rebase()
                 override fun stop() = real.stop().thenApply { Unit }
+                // stop's future completes only after closeTransport, including its failure path.
                 override fun close() = real.close()
             }
         },
@@ -35,11 +43,12 @@ internal class BydAdbLampSink(context: Context, private val executor: java.util.
         now = { android.os.SystemClock.uptimeMillis() },
         log = { AmbientDiagnostics.log(it) },
         applied = applied,
+        diagnostic = { onDiagnostic(it) },
     )
 
     override fun render(frame: AmbientLampFrame) {
         lampSession.setEnabled(true)
-        lampSession.update(Triple(frame.area, frame.colorIndex, frame.brightness))
+        lampSession.update(Triple(frame.area, frame.colorIndex, frame.brightness), preserveMusicalPeak = frame.keepShortBeat)
     }
 
     /** BYD's brightness lives in the 1..6 `brightness` field, so the Leapmotor level is unused. */
@@ -48,6 +57,10 @@ internal class BydAdbLampSink(context: Context, private val executor: java.util.
     }
 
     override fun isReady(): Boolean = lampSession.isReady()
+
+    override fun rebase(reason: String) = lampSession.rebase(reason)
+
+    override fun clearMusicalPeak() = lampSession.clearMusicalPeak()
 
     override fun recover() = lampSession.recover()
 }

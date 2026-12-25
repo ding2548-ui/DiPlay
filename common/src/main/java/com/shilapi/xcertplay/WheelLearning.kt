@@ -55,6 +55,7 @@ data class WheelBinding(val id: String, val action: WheelAction, val longPress: 
 internal object WheelLearningStore {
     const val PREFERENCES = "wheel-learning"
     const val BINDINGS = "bindings-v1"
+    private const val MUSIC_KEYS = "music-keys"
     private const val MAX_STORED_CHARACTERS = 0x1000
     private val storageLock = Any()
 
@@ -88,6 +89,18 @@ internal object WheelLearningStore {
         context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
             .edit().putString(BINDINGS, text).apply()
         return true
+    }
+
+    /**
+     * Whether the wheel's music keys reach CarPlay. The car broadcasts each press to every player, so
+     * a driver who listens to a player on the head unit had both change track at once.
+     */
+    fun musicKeysEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getBoolean(MUSIC_KEYS, true)
+
+    fun setMusicKeysEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            .edit().putBoolean(MUSIC_KEYS, enabled).apply()
     }
 
     fun clear(context: Context) = synchronized(storageLock) {
@@ -222,6 +235,10 @@ internal object LearnedWheelKeys {
     }
 
     private fun perform(binding: WheelBinding): Boolean {
+        if (appContext?.let(WheelLearningStore::musicKeysEnabled) == false) {
+            report("learned wheel ignored (music keys off) ${binding.id}")
+            return false
+        }
         val active = controller
         if (active == null) {
             report("learned wheel ignored (no CarPlay session) ${binding.id} -> ${binding.action}")

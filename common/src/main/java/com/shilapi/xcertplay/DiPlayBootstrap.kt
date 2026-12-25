@@ -117,4 +117,9 @@ internal object DiPlayPreferences {
     fun saveAutoStartWifiSsid(context: Context, ssid: String) {
         prefs(context).edit().putString("auto_start_wifi_ssid", ssid).apply()
     }
+    /** Ask which iPhone to connect when several are paired. Off by default. */
+    fun askWhichIphone(context: Context) = prefs(context).getBoolean("ask_which_iphone", false)
+    fun saveAskWhichIphone(context: Context, value: Boolean) {
+        prefs(context).edit().putBoolean("ask_which_iphone", value).apply()
+    }
 }

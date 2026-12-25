@@ -50,7 +50,7 @@ sdk.dir=C:/Users/YOUR_NAME/AppData/Local/Android/Sdk
 ./gradlew :mobile:assembleDebug
 ```
 
-一般原始碼 APK 不包含配件認證身分，除非自行提供執行時認證素材；因此它可用於介面驗證，但獨立 CarPlay 連線需要下節素材。Debug 套件名稱為 `com.shihab.diplay.hudtest`，正式版為 `com.shihab.diplay`。
+一般原始碼 APK 不包含配件認證身分，除非自行提供執行時認證素材；因此它可用於介面驗證，但獨立 CarPlay 連線需要[獨立實車測試 APK](#獨立實車測試-apk) 一節的素材。本專案不提供這些素材，見[原始碼建置的認證](#原始碼建置的認證)。Debug 套件名稱為 `com.shihab.diplay.hudtest`，正式版為 `com.shihab.diplay`。
 
 ## Android Studio 執行
 
@@ -73,6 +73,20 @@ $env:DIPLAY_TEST_SHELL = 'C:\path\to\Git\bin\sh.exe'
 ```
 
 測試透過標準輸入傳送腳本，避免 Windows 命令列改寫引號。檔案替換及 FileProvider 的測試相容層會保留 Android 的行為，包含拒絕設定範圍外的檔案。
+
+## 原始碼建置的認證
+
+本專案不會公開或私下將認證檔案提供給任何人，也沒有供原始碼建置、分支（fork）或貢獻者使用的佈建流程。正式版 APK 內的一組檔案取自公開韌體，並非 Apple 核發給 DiPlay 的憑證，也不隨專案原始碼重新授權，詳見[第三方聲明](THIRD_PARTY_NOTICES.md#experimental-authentication-data)。
+
+原始碼建置可改用 USB/CH341 認證轉接器，不需要認證檔案。它由 CH341 USB 轉 I2C 橋接器與認證協同處理器組成。本專案不提供轉接器，也不推薦來源。
+
+1. 以 `:mobile:assembleDebug` 建置並安裝應用程式。
+2. 將轉接器接到車機。DiPlay 尋找的 USB ID 為 `1a86:5512`。
+3. 在 DiPlay 開啟 **設定 → 連線 → 連線設定**。
+4. 將 **MFi 憑證與簽署目標** 設為 **USB/CH341**。
+5. 連接 iPhone，並允許 Android 對轉接器的 USB 權限要求。
+
+之後 DiPlay 不會載入認證檔案。完成第 4 步之前，不含認證檔案的建置會顯示無法載入 CarPlay 認證。若未接上轉接器，DiPlay 會等待，不會改用 **本機離線**。車機必須允許應用程式開啟該 USB 裝置。曾有一台車機在第一次連線後，Android 不再列出轉接器，直到重新插拔（[#792](https://github.com/shihabal3amri/DiPlay/issues/792)）。以上步驟依程式碼整理，尚未以原始碼建置實測。
 
 ## 獨立實車測試 APK
 
@@ -131,6 +145,6 @@ Linux／macOS 使用 `./gradlew`。輸出為 `mobile/build/outputs/apk/release/m
 | 找不到 SDK | 設定 `ANDROID_HOME` 或 `local.properties` 的 `sdk.dir`。 |
 | 缺少 SDK／NDK | 在 SDK Manager 安裝上列指定版本。 |
 | Java 版本不符 | 將終端機與 Android Studio 的 Gradle JDK 設為 JDK 25。 |
-| APK 無法獨立啟動 CarPlay | 提供外部認證素材並使用 `assembleStandaloneDebug`。 |
+| APK 無法獨立啟動 CarPlay | 提供外部認證素材並使用 `assembleStandaloneDebug`。沒有這些檔案時，可改用 [USB/CH341 轉接器](#原始碼建置的認證)。 |
 | Standalone 任務找不到認證檔案 | 檢查外部目錄的絕對路徑及兩個必要檔案。 |
 | Android 拒絕覆蓋安裝 | 確認應用程式套件名稱與簽章相同。 |

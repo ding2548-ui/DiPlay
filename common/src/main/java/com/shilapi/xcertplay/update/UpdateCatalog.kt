@@ -9,6 +9,8 @@ internal data class UpdateRelease(
     val apkName: String,
     val apkUrl: String,
     val checksumsUrl: String,
+    /** A short plain-text summary from [UpdateReleaseNotes], never the release's whole Markdown body. */
+    val releaseNotes: String = "",
 )
 
 internal object UpdateCatalog {
@@ -29,7 +31,7 @@ internal object UpdateCatalog {
         for (index in 0 until releases.length()) {
             val release = releases.optJSONObject(index) ?: continue
             if (release.optBoolean("draft")) continue
-            val assets = release.optJSONArray("assets") ?: return null
+            val assets = release.optJSONArray("assets") ?: continue
             var apkName = ""
             var apkUrl = ""
             var checksumsUrl = ""
@@ -44,8 +46,12 @@ internal object UpdateCatalog {
                 }
                 if (name.equals(CHECKSUMS_FILE, ignoreCase = true)) checksumsUrl = url
             }
-            if (apkUrl.isEmpty() || checksumsUrl.isEmpty()) return null
-            return UpdateRelease(release.optString("tag_name"), apkName, apkUrl, checksumsUrl)
+            if (apkUrl.isEmpty() || checksumsUrl.isEmpty()) continue
+            val tagName = release.optString("tag_name")
+            if (tagName.isBlank()) continue
+            // A release without a description has a JSON null body, which optString would turn into "null".
+            val body = if (release.isNull("body")) "" else release.optString("body")
+            return UpdateRelease(tagName, apkName, apkUrl, checksumsUrl, UpdateReleaseNotes.summary(body))
         }
         return null
     }

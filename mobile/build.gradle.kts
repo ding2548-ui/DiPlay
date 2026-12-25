@@ -8,10 +8,10 @@ val localAuthenticationAssets = providers.environmentVariable("DIPLAY_AUTH_ASSET
     .orNull?.let { file(it).canonicalFile }
 
 // CI stamps the run number and the short commit sha into versionName, so the first line of a
-// diagnostic report names the exact build that produced it: "0.2.22（186-b815324）". The run
+// diagnostic report names the exact build that produced it: "0.2.23（186-b815324）". The run
 // number alone only says when a build ran, not what was in it.
 // The major version follows the upstream release the source is based on: the tree merged upstream
-// 0.2.22, so the app reports 0.2.22 even though this line's own release tags moved with it.
+// 0.2.23, so the app reports 0.2.23 even though this line's own release tags moved with it.
 val buildNumber = providers.environmentVariable("DIPLAY_BUILD_NUMBER").orNull
 val buildCommit = providers.environmentVariable("DIPLAY_BUILD_COMMIT").orNull
 
@@ -31,12 +31,12 @@ android {
         applicationId = "com.shihab.diplay"
         minSdk = 24
         targetSdk = 37
-        // 跟上游 0.2.22 的 41：高于 psa-verify 已发的 32，覆盖安装不会被当成降级
-        versionCode = 41
+        // 跟上游 0.2.23 的 42：高于 psa-verify 已发的 32，覆盖安装不会被当成降级
+        versionCode = 42
         versionName = buildNumber?.let { run ->
             val channelTag = if (betaChannel) "-beta" else ""
-            buildCommit?.let { sha -> "0.2.22（$run-$sha）$channelTag" } ?: "0.2.22（$run）$channelTag"
-        } ?: "0.2.22"
+            buildCommit?.let { sha -> "0.2.23（$run-$sha）$channelTag" } ?: "0.2.23（$run）$channelTag"
+        } ?: "0.2.23"
         if (betaChannel) {
             // Coexists with the release build; see the comment on [betaChannel].
             applicationIdSuffix = ".psabeta"

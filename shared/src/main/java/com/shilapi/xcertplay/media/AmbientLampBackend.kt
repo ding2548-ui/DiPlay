@@ -32,7 +32,9 @@ internal data class LeapmotorLamp(val mode: LmAmbientMode, val deg: Int, val rgb
 
 /** What the controller hands its lamp transport on every tick. */
 internal data class AmbientLampFrame(val area: Int, val colorIndex: Int, val brightness: Int,
-    val leapmotor: LeapmotorLamp?)
+    val leapmotor: LeapmotorLamp?,
+    /** BYD only: a beat shorter than the write interval still shows at the next write. */
+    val keepShortBeat: Boolean = false)
 
 /**
  * One lamp transport. Deliberately small: the controller owns pacing and decision-making, the
@@ -56,6 +58,17 @@ internal interface AmbientLampSink {
      * re-probing. A broadcast needs no handshake, so the Leapmotor sink is always ready.
      */
     fun isReady(): Boolean = true
+
+    /** Takes report lines about paused and resumed lamp writes; only a transport that reads the lamp back has any. */
+    var onDiagnostic: (String) -> Unit
+        get() = {}
+        set(_) {}
+
+    /** Ends a hold that began because the lamp changed outside DiPlay (#1332). A broadcast never holds. */
+    fun rebase(reason: String) {}
+
+    /** Drops a beat kept for the next write, so it cannot light up after playback stopped. */
+    fun clearMusicalPeak() {}
 
     /** Rebuilds the transport after a failed tick. A stateless broadcast has nothing to rebuild. */
     fun recover() {}
