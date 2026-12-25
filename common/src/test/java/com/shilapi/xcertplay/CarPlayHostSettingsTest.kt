@@ -3,28 +3,44 @@ package com.shilapi.xcertplay
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.os.Build
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Handler
+import android.os.Parcelable
+import android.util.SparseArray
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
+import android.widget.CompoundButton
+import android.widget.EditText
+import android.widget.ImageView
 import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.RadioButton
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.activity.ComponentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleRegistry
+import androidx.savedstate.SavedStateRegistryController
 import com.shilapi.xcertplay.airplay.*
 import com.shilapi.xcertplay.host.R
 import com.shilapi.xcertplay.orchestration.*
 import com.shilapi.xcertplay.transport.Iap2IdentificationConfig
 import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
@@ -60,6 +76,8 @@ class CarPlayHostSettingsTest {
         controllers = mockConstruction(CarPlayController::class.java)
         (field("teardownExecutor") as ExecutorService).shutdownNow()
         setField("teardownExecutor", PausedExecutorService())
+        (field("iconExecutor") as ExecutorService).shutdownNow()
+        setField("iconExecutor", PausedExecutorService())
         setField("airPlayIdentity", AirPlayIdentity.generate())
         val sizeClass = Class.forName("com.shilapi.xcertplay.CarPlayHostActivity\$DisplaySize")
         val size = sizeClass.getDeclaredConstructor(Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
@@ -78,6 +96,8 @@ class CarPlayHostSettingsTest {
         (field("mainHandler") as Handler).removeCallbacksAndMessages(null)
         (field("teardownExecutor") as ExecutorService).shutdownNow()
         (field("airPlayCommandExecutor") as ExecutorService).shutdownNow()
+        (field("iconExecutor") as ExecutorService).shutdownNow()
+        AirPlayPersistence.clearCustomAirPlayIcon(activity)
         CarPlayBackgroundSession.clear()
         controllers.close()
     }
@@ -90,13 +110,7 @@ class CarPlayHostSettingsTest {
         assertFalse(CarHotspotSetup.isBydHeadUnit(activity))
         val otherMenu = invoke("buildSettingsMenu") as View
         assertFalse(views(otherMenu).filterIsInstance<Switch>().any { it.contentDescription == description })
-        shadowOf(activity.packageManager).installPackage(PackageInfo().apply {
-            packageName = "com.byd.carsettings"
-            applicationInfo = ApplicationInfo().apply {
-                packageName = "com.byd.carsettings"
-                flags = ApplicationInfo.FLAG_SYSTEM
-            }
-        })
+        installBydSettingsApp()
         assertTrue(CarHotspotSetup.isBydHeadUnit(activity))
         val bydMenu = invoke("buildSettingsMenu") as View
         assertEquals(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q,
@@ -297,6 +311,100 @@ class CarPlayHostSettingsTest {
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun arabicGroupedMenuScreenshot() = checkSwipeMenuScreenshot("grouped-swipe-arabic-large-font.png", 600, 720)
 
+    @Test fun openingAndClosingLeavesAnUnchangedIconAloneAndDecodesItOffTheMainThread() {
+        val icon = activity.resources.openRawResource(R.raw.placeholder_icon).use { it.readBytes() }
+        AirPlayPersistence.saveCustomAirPlayIcon(activity, icon)
+        val file = AirPlayPersistence.loadCustomAirPlayIconFile(activity)!!.apply { setLastModified(1_000_000L) }
+        runIconWork()
+        val preview = field("iconPreviewView") as ImageView
+        val shown = preview.drawable
+        invoke("openSettingsMenu")
+        // Opening only queues the icon work; the main thread neither reads nor decodes the file.
+        assertSame(shown, preview.drawable)
+        assertTrue(runIconWork() > 0)
+        assertNotSame(shown, preview.drawable)
+        val bitmap = (preview.drawable as BitmapDrawable).bitmap
+        assertTrue("preview decoded at ${bitmap.width} px", bitmap.width < 1024)
+        assertTrue(bitmap.width >= activity.resources.displayMetrics.density * 72)
+        assertEquals(activity.getString(R.string.car_button_icon_custom), (field("iconStatusView") as TextView).text)
+
+        invoke("cancelSettingsEdits")
+        runIconWork()
+        assertEquals(1_000_000L, file.lastModified())
+        assertArrayEquals(icon, file.readBytes())
+    }
+
+    @Test fun cancellingPutsBackAnIconTheMenuReset() {
+        val icon = activity.resources.openRawResource(R.raw.placeholder_icon).use { it.readBytes() }
+        AirPlayPersistence.saveCustomAirPlayIcon(activity, icon)
+        invoke("openSettingsMenu")
+        runIconWork()
+        views(menu()).filterIsInstance<Button>()
+            .first { it.text == activity.getString(R.string.default_icon) }.performClick()
+        runIconWork()
+        assertNull(AirPlayPersistence.loadCustomAirPlayIconFile(activity))
+        assertEquals(activity.getString(CarBrandBadge.DEFAULT.labelRes), (field("iconStatusView") as TextView).text)
+
+        invoke("cancelSettingsEdits")
+        runIconWork()
+        assertArrayEquals(icon, AirPlayPersistence.loadCustomAirPlayIconFile(activity)!!.readBytes())
+    }
+
+    @Test fun cancellingPutsBackAnIconTheMenuReplaced() {
+        val icon = activity.resources.openRawResource(R.raw.placeholder_icon).use { it.readBytes() }
+        AirPlayPersistence.saveCustomAirPlayIcon(activity, icon)
+        attachController()
+        invoke("openSettingsMenu")
+        views(menu()).filterIsInstance<Button>()
+            .first { it.text == activity.getString(R.string.choose_image) }.performClick()
+        runIconWork()
+        // The crop screen saves the new image itself.
+        AirPlayPersistence.saveCustomAirPlayIcon(activity, rawIcon(R.raw.ic_car_denza))
+        invoke("cancelSettingsEdits")
+        runIconWork()
+        assertArrayEquals(icon, AirPlayPersistence.loadCustomAirPlayIconFile(activity)!!.readBytes())
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun withoutACustomImageThePreviewShowsTheChosenBadge() {
+        AirPlayPersistence.saveCarBrand(activity, CarBrandBadge.DENZA.key)
+        invoke("openSettingsMenu")
+        runIconWork()
+        val shown = ((field("iconPreviewView") as ImageView).drawable as BitmapDrawable).bitmap
+        fun badge(badge: CarBrandBadge): Bitmap {
+            val bytes = rawIcon(badge.iconRawRes)
+            return BitmapFactory.decodeByteArray(bytes, 0, bytes.size,
+                BitmapFactory.Options().apply { inSampleSize = 192 / shown.width })
+        }
+        assertTrue(shown.sameAs(badge(CarBrandBadge.DENZA)))
+        assertFalse(shown.sameAs(badge(CarBrandBadge.DEFAULT)))
+        assertEquals(activity.getString(CarBrandBadge.DENZA.labelRes), (field("iconStatusView") as TextView).text)
+    }
+
+    @Test fun aSessionStartingAsTheMenuClosesSendsTheIconThatIsPutBack() {
+        val icon = activity.resources.openRawResource(R.raw.placeholder_icon).use { it.readBytes() }
+        AirPlayPersistence.saveCustomAirPlayIcon(activity, icon)
+        // A real icon thread: the session has to wait for it, which a paused one would never answer.
+        (field("iconExecutor") as ExecutorService).shutdownNow()
+        val iconThread = Executors.newSingleThreadExecutor()
+        setField("iconExecutor", iconThread)
+        activity.iconIoWaitMillis = 30_000 // a busy test machine must not run into the driver's limit
+        attachController()
+        invoke("openSettingsMenu")
+        views(menu()).filterIsInstance<Button>()
+            .first { it.text == activity.getString(R.string.default_icon) }.performClick()
+        iconThread.submit {}.get(10, TimeUnit.SECONDS)
+        assertNull(AirPlayPersistence.loadCustomAirPlayIconFile(activity))
+        // The icon thread is busy as the menu closes, so the icon is not back yet when the session asks.
+        iconThread.execute { Thread.sleep(150) }
+        invoke("cancelSettingsEdits")
+
+        val sent = invoke("loadAirPlayIcon") as AirPlayIcon
+        assertArrayEquals(AirPlayIconSizing.fit(icon)!!.second, sent.data)
+        assertArrayEquals(icon, AirPlayPersistence.loadCustomAirPlayIconFile(activity)!!.readBytes())
+    }
+
     @Test fun closeButtonDiscardsEditsWithoutRestartingCarPlay() {
         val controller = attachController()
         invoke("openSettingsMenu")
@@ -350,6 +458,106 @@ class CarPlayHostSettingsTest {
         gesture(3)
         assertTrue(field("menuOpen") as Boolean)
         assertFalse(field("temporarySystemBarsVisible") as Boolean)
+    }
+
+    // 确保分屏衔接不挡住设置手势。
+    @Test fun settingsGestureStaysAvailableDuringTheSplitResizeBridge() {
+        val bridge = SplitResizeBridge(activity)
+        setField("resizeBridge", bridge)
+        bridge.show(Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)) { false }
+        try {
+            gesture(3)
+            assertTrue(field("menuOpen") as Boolean)
+        } finally { bridge.clear() }
+    }
+
+    @Test fun newMainStreamClearsTheOldResizeSnapshotWithoutAcceptingOldStreamEvents() {
+        val bridge = field("resizeBridge") as SplitResizeBridge
+        val waiting = field("projectionWaiting") as ProjectionWaitingView
+        val root = bridge.parent as ViewGroup
+        assertTrue(root.indexOfChild(waiting) < root.indexOfChild(bridge))
+        assertTrue(root.indexOfChild(bridge) < root.indexOfChild(field("gestureOverlay") as View))
+        bridge.show(Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)) { false }
+        setField("resizeTouchSuppressed", true)
+        setField("restartGeneration", 1)
+        setField("displayTransitions", true)
+        fun stream(generation: Int, active: Boolean) {
+            activity.javaClass.getDeclaredMethod("onScreenStreamStateChanged", Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType, Boolean::class.javaPrimitiveType).apply { isAccessible = true }
+                .invoke(activity, generation, 110, active)
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        stream(1, true)
+        assertEquals(View.GONE, bridge.visibility)
+        assertNull(bridge.drawable)
+        assertEquals(View.VISIBLE, waiting.visibility)
+        stream(0, false)
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(1_300))
+        assertEquals("old bridge deadline and stream callback cannot hide new waiting", View.VISIBLE, waiting.visibility)
+        assertTrue(field("resizeTouchSuppressed") as Boolean)
+        gesture(3)
+        assertTrue("settings gestures still work during the new wait", field("menuOpen") as Boolean)
+        stream(1, false)
+        assertEquals(View.GONE, waiting.visibility)
+    }
+
+    @Test fun declaredViewAreaResizeKeepsTheSessionClusterAndWaitingState() {
+        val controller = attachController()
+        setField("displayTransitions", true)
+        org.mockito.Mockito.`when`(controller.showViewArea(org.mockito.ArgumentMatchers.anyInt())).thenReturn(true)
+        val cluster = mock(ClusterMapPresentation::class.java)
+        setField("clusterPresentation", cluster)
+        val areas = CarPlayViewAreas.build(1920, 990, CarPlayDock.AUTOMATIC, .5f to 1f)!!
+        areas.use(areas.indexFor(960, 990, splitScreen = true)!!)
+        val display = CarPlaySessionDisplay(1920, 990, 0, true, true, 1920, 990, viewAreas = areas)
+        setField("sessionDisplay", display)
+        val waiting = field("projectionWaiting") as ProjectionWaitingView
+        waiting.presented()
+        val texture = mock(android.view.TextureView::class.java)
+        org.mockito.Mockito.`when`(texture.bitmap).thenReturn(Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888))
+        setField("videoView", texture)
+        val size = field("activeDisplaySize")!!
+        val changed = activity.javaClass.getDeclaredMethod("applyViewArea", size.javaClass, CarPlaySessionDisplay::class.java)
+            .apply { isAccessible = true }.invoke(activity, size, display)
+        assertEquals(true, changed)
+        assertSame(controller, field("controller"))
+        assertSame(cluster, field("clusterPresentation"))
+        assertEquals(0, field("restartGeneration"))
+        assertEquals(View.GONE, waiting.visibility)
+        assertEquals(View.VISIBLE, (field("resizeBridge") as SplitResizeBridge).visibility)
+        org.mockito.Mockito.verify(controller).showViewArea(areas.current)
+        org.mockito.Mockito.verifyNoInteractions(cluster)
+        (field("resizeBridge") as SplitResizeBridge).clear()
+        setField("clusterPresentation", null)
+    }
+
+    // Advanced → Display (experimental) off, the default: a stream start and an area switch behave as on main.
+    @Test fun withoutDisplayTransitionsNoWaitingScreenStillFrameOrTouchPause() {
+        val controller = attachController()
+        org.mockito.Mockito.`when`(controller.showViewArea(org.mockito.ArgumentMatchers.anyInt())).thenReturn(true)
+        assertFalse(field("displayTransitions") as Boolean)
+        val waiting = field("projectionWaiting") as ProjectionWaitingView
+        val bridge = field("resizeBridge") as SplitResizeBridge
+        activity.javaClass.getDeclaredMethod("onScreenStreamStateChanged", Int::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType, Boolean::class.javaPrimitiveType).apply { isAccessible = true }
+            .invoke(activity, field("restartGeneration"), 110, true)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(110 in (field("activeScreenStreamTypes") as Collection<*>))
+        assertEquals(View.GONE, waiting.visibility)
+        val areas = CarPlayViewAreas.build(1920, 990, CarPlayDock.AUTOMATIC, .5f to 1f)!!
+        areas.use(areas.indexFor(960, 990, splitScreen = true)!!)
+        val display = CarPlaySessionDisplay(1920, 990, 0, true, true, 1920, 990, viewAreas = areas)
+        setField("sessionDisplay", display)
+        val texture = mock(android.view.TextureView::class.java)
+        org.mockito.Mockito.`when`(texture.bitmap).thenReturn(Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888))
+        setField("videoView", texture)
+        val size = field("activeDisplaySize")!!
+        assertEquals(true, activity.javaClass.getDeclaredMethod("applyViewArea", size.javaClass, CarPlaySessionDisplay::class.java)
+            .apply { isAccessible = true }.invoke(activity, size, display))
+        org.mockito.Mockito.verify(controller).showViewArea(areas.current)
+        assertEquals(View.GONE, bridge.visibility)
+        assertFalse(field("resizeTouchSuppressed") as Boolean)
+        org.mockito.Mockito.verify(controller, org.mockito.Mockito.never()).sendTouch(emptyList())
     }
 
     @Test fun releasingFingersAfterBarPeekCannotGenerateStrayCarPlayTouches() {
@@ -563,6 +771,242 @@ class CarPlayHostSettingsTest {
         invoke("openSettingsMenu")
         assertEquals(original * 10 - CarPlayDisplayScale.MIN_PERCENT, resolutionSlider().progress)
         assertEquals(activity.getString(R.string.settings_gesture_fingers, 3), gestureButton().text)
+    }
+
+    @Test fun reopeningAnUneditedMenuShowsTheSameControlsWithoutBuildingThemAgain() {
+        attachController()
+        val built = menu()
+        invoke("openSettingsMenu")
+        assertSame(built, menu())
+        invoke("cancelSettingsEdits")
+        invoke("openSettingsMenu")
+        assertSame(built, menu())
+        // An edit put back by hand leaves nothing to discard either.
+        val debugLogs = switch(R.string.show_on_screen_debug_logs)
+        debugLogs.performClick()
+        debugLogs.performClick()
+        invoke("cancelSettingsEdits")
+        invoke("openSettingsMenu")
+        assertSame(built, menu())
+        assertEquals(AirPlayPersistence.loadDebugLogsEnabled(activity), switch(R.string.show_on_screen_debug_logs).isChecked)
+    }
+
+    @Test fun aCancelledEditDoesNotReappearWhenTheMenuOpensAgain() {
+        attachController()
+        val savedManufacturer = AirPlayPersistence.loadManufacturer(activity)
+        val savedDebugLogs = AirPlayPersistence.loadDebugLogsEnabled(activity)
+        val savedPercent = AirPlayPersistence.loadDisplayScalePercent(activity)
+        invoke("openSettingsMenu")
+        val edited = menu()
+        input(R.string.manufacturer).setText("Discarded maker")
+        switch(R.string.show_on_screen_debug_logs).performClick()
+        resolutionSlider().progress = 0
+        radio(activity.getString(R.string.existing_wifi_title)).performClick()
+        assertEquals(WirelessHotspotMode.EXISTING_WIFI, field("wirelessHotspotMode"))
+        invoke("cancelSettingsEdits")
+
+        invoke("openSettingsMenu")
+        assertNotSame(edited, menu())
+        assertEquals(savedManufacturer, input(R.string.manufacturer).text.toString())
+        assertEquals(savedDebugLogs, switch(R.string.show_on_screen_debug_logs).isChecked)
+        assertEquals(savedPercent - CarPlayDisplayScale.MIN_PERCENT, resolutionSlider().progress)
+        assertTrue(radio(activity.getString(R.string.wi_fi_p2p_5_ghz)).isChecked)
+        assertFalse(radio(activity.getString(R.string.existing_wifi_title)).isChecked)
+        // The rebuilt menu is reused from now on.
+        val rebuilt = menu()
+        invoke("cancelSettingsEdits")
+        invoke("openSettingsMenu")
+        assertSame(rebuilt, menu())
+    }
+
+    // The menu is built again only when settingsMenuState() changed, so an edit of a control that is
+    // missing there would come back after it was discarded. Edits every control in turn.
+    @Test fun noControlKeepsADiscardedEdit() {
+        installBydSettingsApp()
+        setField("advancedAudioChannelMappingSupported", true)
+        attachController()
+        invoke("openSettingsMenu")
+        val saved = controlStates()
+        val count = controls().size
+        assertTrue("$count controls", count > 30)
+        invoke("cancelSettingsEdits")
+        for (index in 0 until count) {
+            invoke("openSettingsMenu")
+            val control = controls()[index]
+            val name = "control $index (${control.javaClass.simpleName})"
+            // Only a selected radio button keeps its value when it is tapped.
+            val selected = control is RadioButton && control.isChecked
+            assertEquals("$name takes an edit", !selected, editControl(control))
+            invoke("cancelSettingsEdits")
+            invoke("openSettingsMenu")
+            assertEquals("$name after a discarded edit", saved, controlStates())
+            invoke("cancelSettingsEdits")
+        }
+    }
+
+    // Android keeps which radio button is checked and hands it to the new process that brings this screen
+    // back. View ids start over there, so the menu built with the screen has the ids they were saved under.
+    @Test fun aDiscardedChoiceDoesNotComeBackFromSavedViewState() {
+        attachController()
+        val nextViewId = View::class.java.getDeclaredField("sNextGeneratedId").apply { isAccessible = true }
+            .get(null) as AtomicInteger
+        nextViewId.set(1)
+        val screen = invoke("buildContentView") as View
+        invoke("openSettingsMenu")
+        val discarded = radio(activity.getString(R.string.right_hand_drive))
+        discarded.performClick()
+        assertEquals(true, field("rightHandDrive"))
+        invoke("cancelSettingsEdits")
+        val saved = SparseArray<Parcelable>()
+        screen.saveHierarchyState(saved)
+
+        nextViewId.set(1)
+        val restored = invoke("buildContentView") as View
+        assertEquals(discarded.id, radio(activity.getString(R.string.right_hand_drive)).id)
+        restored.restoreHierarchyState(saved)
+        assertEquals("the next session", false, field("rightHandDrive"))
+        invoke("openSettingsMenu")
+        assertFalse(radio(activity.getString(R.string.right_hand_drive)).isChecked)
+        assertTrue(radio(activity.getString(R.string.left_hand_drive)).isChecked)
+    }
+
+    @Test fun aStagedAudioMappingEditSurvivesAResumeAndIsDiscardedOnCancel() {
+        setField("advancedAudioChannelMappingSupported", true)
+        attachController()
+        val mapping = R.string.use_usage_content_type_routing_instead_of_stream_type
+        assertFalse(AirPlayPersistence.loadAdvancedAudioChannelMapping(activity))
+        invoke("openSettingsMenu")
+        switch(mapping).performClick()
+        // The image picker or a permission dialog came to the front and went away again.
+        invoke("onResume")
+        invoke("cancelSettingsEdits")
+        invoke("openSettingsMenu")
+        assertFalse(switch(mapping).isChecked)
+
+        switch(mapping).performClick()
+        invoke("onResume")
+        invoke("saveSettingsAndReconnect")
+        assertTrue(AirPlayPersistence.loadAdvancedAudioChannelMapping(activity))
+    }
+
+    @Test fun reopeningShowsSavedValuesFromTheMenuAndFromFullSettings() {
+        attachController()
+        invoke("openSettingsMenu")
+        val built = menu()
+        input(R.string.manufacturer).setText("Saved maker")
+        invoke("saveSettingsAndReconnect")
+        assertEquals("Saved maker", AirPlayPersistence.loadManufacturer(activity))
+        invoke("openSettingsMenu")
+        // The menu already shows what it saved.
+        assertSame(built, menu())
+        assertEquals("Saved maker", input(R.string.manufacturer).text.toString())
+        invoke("cancelSettingsEdits")
+
+        // The full settings screen saves while this menu is closed.
+        AirPlayPersistence.saveManufacturer(activity, "Full settings maker")
+        AirPlayPersistence.saveDebugLogsEnabled(activity, !AirPlayPersistence.loadDebugLogsEnabled(activity))
+        invoke("openSettingsMenu")
+        assertNotSame(built, menu())
+        assertEquals("Full settings maker", input(R.string.manufacturer).text.toString())
+        assertEquals(AirPlayPersistence.loadDebugLogsEnabled(activity), switch(R.string.show_on_screen_debug_logs).isChecked)
+    }
+
+    // Android and the session can change what the menu is built from while it is open.
+    @Test fun aMenuBuiltForAnotherDensityIsNotReused() {
+        attachController()
+        invoke("openSettingsMenu")
+        val density = activity.resources.displayMetrics.densityDpi
+        val textSize = saveButton().textSize
+        setDensity(density * 2)
+        invoke("cancelSettingsEdits")
+        invoke("openSettingsMenu")
+        assertEquals(textSize * 2, saveButton().textSize, 0.5f)
+        setDensity(density)
+        invoke("cancelSettingsEdits")
+        invoke("openSettingsMenu")
+        assertEquals(textSize, saveButton().textSize, 0.5f)
+    }
+
+    @Test fun aMenuBuiltBeforeTheSessionHadASidePanelIsNotReused() {
+        attachController()
+        invoke("openSettingsMenu")
+        val sidePanel = activity.getString(R.string.side_panel_show)
+        fun hasSidePanelButton() = views(menu()).filterIsInstance<Button>().any { it.text == sidePanel }
+        assertFalse(hasSidePanelButton())
+        // The session that was starting when the menu opened has a side panel.
+        setField("sessionDisplay", CarPlaySessionDisplay(2560, 1440, android.view.Surface.ROTATION_0, true, true, 2560, 1440,
+            viewAreas = CarPlayViewAreas.build(2560, 1440, CarPlayDock.AUTOMATIC, null, sidePanel = true)))
+        invoke("cancelSettingsEdits")
+        invoke("openSettingsMenu")
+        assertTrue(hasSidePanelButton())
+        val built = menu()
+        invoke("cancelSettingsEdits")
+        invoke("openSettingsMenu")
+        assertSame(built, menu())
+    }
+
+    @Test fun aLocationRefusalWhileTheMenuIsClosedDoesNotLeaveItsSwitchBehind() {
+        val location = R.string.report_android_location_to_the_iphone
+        AirPlayPersistence.saveLocationReportingEnabled(activity, true)
+        invoke("loadPersistedSettings")
+        invoke("buildContentView")
+        attachController()
+        // Permission answers reach a started activity only, and onCreate() did not run here.
+        val savedState = ComponentActivity::class.java.declaredFields
+            .single { it.type == SavedStateRegistryController::class.java }.apply { isAccessible = true }
+        (savedState.get(activity) as SavedStateRegistryController).performRestore(null)
+        (activity.lifecycle as LifecycleRegistry).currentState = Lifecycle.State.STARTED
+        invoke("requestLocationPermission")
+        val request = shadowOf(activity).lastRequestedPermission
+        activity.onRequestPermissionsResult(request.requestCode, request.requestedPermissions,
+            IntArray(request.requestedPermissions.size) { PackageManager.PERMISSION_DENIED })
+        assertFalse(AirPlayPersistence.loadLocationReportingEnabled(activity))
+        assertFalse(switch(location).isChecked)
+
+        // The driver turns it on in the full settings, which ask for the permission themselves.
+        AirPlayPersistence.saveLocationReportingEnabled(activity, true)
+        invoke("openSettingsMenu")
+        assertTrue(switch(location).isChecked)
+    }
+
+    // A host that takes over a running session learns its hotspot without a status message.
+    @Test fun aReusedMenuNamesTheHotspotOfAnAdoptedSession() {
+        AirPlayPersistence.saveWirelessEnabled(activity, true)
+        invoke("loadPersistedSettings")
+        val before = field("hotspotStatus")
+        activity.javaClass.getDeclaredMethod("updateHotspotStatus", CarPlayStatus::class.java)
+            .apply { isAccessible = true }
+            .invoke(activity, CarPlayStatus.HotspotReady("DIRECT-dp-test", "5 GHz", 36, "", "192.168.49.1", "Wi-Fi P2P"))
+        val adopted = field("hotspotStatus")
+        setField("hotspotStatus", before)
+        invoke("buildContentView")
+        val built = menu()
+        setField("hotspotStatus", adopted)
+        attachController()
+        invoke("openSettingsMenu")
+        assertSame(built, menu())
+        val line = (field("hotspotStatusView") as TextView).text.toString()
+        assertTrue(line, line.contains("DIRECT-dp-test"))
+    }
+
+    @Test fun aReusedMenuDropsTheMessageOfARejectedSave() {
+        AirPlayPersistence.saveWirelessEnabled(activity, false)
+        AirPlayPersistence.saveWirelessHotspotMode(activity, WirelessHotspotMode.MANUAL)
+        AirPlayPersistence.saveManualHotspotSsid(activity, "")
+        attachController()
+        invoke("openSettingsMenu")
+        val built = menu()
+        // Switching to wireless checks the car hotspot, which is not set up, so Save is rejected.
+        setField("wirelessEnabled", true)
+        saveButton().performClick()
+        val message = field("manualHotspotErrorView") as TextView
+        assertTrue(field("menuOpen") as Boolean)
+        assertEquals(View.VISIBLE, message.visibility)
+        setField("wirelessEnabled", false)
+        invoke("cancelSettingsEdits")
+        invoke("openSettingsMenu")
+        assertSame(built, menu())
+        assertEquals(View.GONE, message.visibility)
     }
 
     @Test fun customResolutionSurvivesCancelAndUnrelatedSettingsSave() {
@@ -1063,6 +1507,16 @@ class CarPlayHostSettingsTest {
         invoke("cancelSettingsEdits")
     }
 
+    @Suppress("DEPRECATION")
+    private fun setDensity(dpi: Int) {
+        val metrics = android.util.DisplayMetrics().apply { setTo(activity.resources.displayMetrics) }
+        metrics.densityDpi = dpi
+        metrics.density = dpi / 160f
+        metrics.scaledDensity = metrics.density * activity.resources.configuration.fontScale
+        activity.resources.updateConfiguration(
+            Configuration(activity.resources.configuration).apply { densityDpi = dpi }, metrics)
+    }
+
     private fun resizeWindow(width: Int, height: Int) {
         val sizeClass = Class.forName("com.shilapi.xcertplay.CarPlayHostActivity\$DisplaySize")
         val size = sizeClass.getDeclaredConstructor(Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
@@ -1085,6 +1539,7 @@ class CarPlayHostSettingsTest {
         }
         if (name.contains("grouped")) setField("settingsMenuCategoryKey", "display")
         invoke("openSettingsMenu")
+        runIconWork()
         val root = menu()
         repeat(3) {
             root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
@@ -1149,6 +1604,40 @@ class CarPlayHostSettingsTest {
     private fun lengthSlider() = views(menu()).filterIsInstance<SeekBar>().first { it.max == 60 }
     private fun gestureButton() = views(menu()).filterIsInstance<Button>()
         .first { it.text == activity.getString(R.string.settings_gesture_fingers, field("gestureFingerCount")) }
+    private fun switch(description: Int) = views(menu()).filterIsInstance<Switch>()
+        .single { it.contentDescription == activity.getString(description) }
+    private fun radio(label: String) = views(menu()).filterIsInstance<RadioButton>().single { it.text == label }
+    private fun controls() = views(menu())
+        .filter { it is Switch || it is RadioButton || it is EditText || it is SeekBar }.toList()
+    private fun controlStates() = controls().map(::controlState) + gestureButton().text.toString()
+    private fun controlState(control: View): Any = when (control) {
+        is SeekBar -> control.progress
+        is EditText -> control.text.toString()
+        else -> (control as CompoundButton).isChecked
+    }
+    /** Edits [control] as a driver would; false when it did not take the edit. */
+    private fun editControl(control: View): Boolean {
+        val before = controlState(control)
+        when (control) {
+            is SeekBar -> control.performAccessibilityAction(
+                if (control.progress < control.max) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD, null)
+            is EditText -> control.setText("7")
+            else -> control.performClick()
+        }
+        return controlState(control) != before
+    }
+    private fun installBydSettingsApp() = shadowOf(activity.packageManager).installPackage(PackageInfo().apply {
+        packageName = "com.byd.carsettings"
+        applicationInfo = ApplicationInfo().apply {
+            packageName = "com.byd.carsettings"
+            flags = ApplicationInfo.FLAG_SYSTEM
+        }
+    })
+    /** The text field beside a settings label. */
+    private fun input(label: Int) = views(menu()).filterIsInstance<ViewGroup>()
+        .filter { it.childCount == 2 && (it.getChildAt(0) as? TextView)?.text == activity.getString(label) }
+        .mapNotNull { it.getChildAt(1) as? EditText }.single()
     private fun fullSettingsButton() = views(menu()).filterIsInstance<Button>()
         .first { it.text == activity.getString(R.string.app_name) + " " + activity.getString(R.string.settings) }
     /** Answers the "Discard your changes?" dialog that an exit with staged edits now shows. */
@@ -1162,6 +1651,13 @@ class CarPlayHostSettingsTest {
     private fun views(view: View): Sequence<View> = sequence {
         yield(view)
         if (view is ViewGroup) for (index in 0 until view.childCount) yieldAll(views(view.getChildAt(index)))
+    }
+    private fun rawIcon(resource: Int) = activity.resources.openRawResource(resource).use { it.readBytes() }
+    /** Runs the queued icon I/O and shows its result; returns how many tasks ran. */
+    private fun runIconWork(): Int {
+        val ran = (field("iconExecutor") as PausedExecutorService).runAll()
+        shadowOf(Looper.getMainLooper()).idle()
+        return ran
     }
     private fun invoke(name: String): Any? = activity.javaClass.getDeclaredMethod(name)
         .apply { isAccessible = true }.invoke(activity)

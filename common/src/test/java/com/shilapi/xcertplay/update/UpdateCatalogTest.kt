@@ -24,6 +24,7 @@ class UpdateCatalogTest {
             "tag_name": "v0.2.14",
             "draft": false,
             "prerelease": true,
+            "body": "Fixed audio latency issue.",
             "assets": [
               {"name": "DiPlay-0.2.14.apk", "browser_download_url": "https://github.com/shihabal3amri/DiPlay/releases/download/v0.2.14/DiPlay-0.2.14.apk"},
               {"name": "SHA256SUMS.txt", "browser_download_url": "https://github.com/shihabal3amri/DiPlay/releases/download/v0.2.14/SHA256SUMS.txt"}
@@ -45,6 +46,138 @@ class UpdateCatalogTest {
             "https://github.com/shihabal3amri/DiPlay/releases/download/v0.2.14/SHA256SUMS.txt",
             release?.checksumsUrl,
         )
+        assertEquals("Fixed audio latency issue.", release?.releaseNotes)
+    }
+
+    private fun releaseWithBody(body: String) = """
+        [{"tag_name": "v0.2.22", "draft": false, "body": $body, "assets": [
+          {"name": "DiPlay-0.2.22.apk", "browser_download_url": "${GITHUB}DiPlay-0.2.22.apk"},
+          {"name": "SHA256SUMS.txt", "browser_download_url": "${GITHUB}SHA256SUMS.txt"}
+        ]}]
+    """.trimIndent()
+
+    @Test
+    fun keepsOnlyAShortPlainTextSummaryOfTheReleaseBody() {
+        val body = "# DiPlay 0.2.22\n\nFixes **wireless** CarPlay. See [#936](https://github.com/x/y/pull/936).\n\n## Highlights\n\n" +
+            "- A long list of changes.\n".repeat(800)
+        val release = UpdateCatalog.parse(releaseWithBody(org.json.JSONObject.quote(body)))
+        assertEquals("Fixes wireless CarPlay. See #936.", release?.releaseNotes)
+    }
+
+    @Test
+    fun aReleaseWithoutADescriptionHasNoNotes() {
+        // GitHub sends "body": null for a release that was published without text.
+        assertEquals("", UpdateCatalog.parse(releaseWithBody("null"))?.releaseNotes)
+        assertEquals("", UpdateCatalog.parse(releaseWith(apkUrl = GITHUB + "DiPlay-0.2.22.apk"))?.releaseNotes)
+    }
+
+    @Test
+    fun skipsAReleaseWithoutATag() {
+        val json = """
+            [
+              {"tag_name": "", "draft": false, "assets": [
+                {"name": "DiPlay-0.2.23.apk", "browser_download_url": "${GITHUB}DiPlay-0.2.23.apk"},
+                {"name": "SHA256SUMS.txt", "browser_download_url": "${GITHUB}SHA256SUMS.txt"}
+              ]},
+              {"tag_name": "v0.2.22", "draft": false, "assets": [
+                {"name": "DiPlay-0.2.22.apk", "browser_download_url": "${GITHUB}DiPlay-0.2.22.apk"},
+                {"name": "SHA256SUMS.txt", "browser_download_url": "${GITHUB}SHA256SUMS.txt"}
+              ]}
+            ]
+        """.trimIndent()
+        assertEquals("v0.2.22", UpdateCatalog.parse(json)?.tagName)
+    }
+
+    @Test
+    fun skipsReleasesMissingAssetsOrApkOrChecksumsAndFindsSubsequentValidRelease() {
+        val json = """
+            [
+              {
+                "tag_name": "v0.2.16",
+                "draft": false,
+                "assets": [
+                  {"name": "source.zip", "browser_download_url": "https://github.com/shihabal3amri/DiPlay/releases/download/v0.2.14/source.zip"}
+                ]
+              },
+              {
+                "tag_name": "v0.2.15",
+                "draft": false,
+                "assets": [
+                  {"name": "DiPlay-0.2.15.apk", "browser_download_url": "https://github.com/shihabal3amri/DiPlay/releases/download/v0.2.14/DiPlay-0.2.15.apk"}
+                ]
+              },
+              {
+                "tag_name": "v0.2.14",
+                "draft": false,
+                "assets": [
+                  {"name": "DiPlay-0.2.14.apk", "browser_download_url": "https://github.com/shihabal3amri/DiPlay/releases/download/v0.2.14/DiPlay-0.2.14.apk"},
+                  {"name": "SHA256SUMS.txt", "browser_download_url": "https://github.com/shihabal3amri/DiPlay/releases/download/v0.2.14/SHA256SUMS.txt"}
+                ]
+              }
+            ]
+        """.trimIndent()
+        val release = UpdateCatalog.parse(json)
+        assertEquals("v0.2.14", release?.tagName)
+    }
+
+    @Test
+    fun skipsReleasesWithBlankAssetUrlsAndFindsSubsequentValidRelease() {
+        val json = """
+            [
+              {
+                "tag_name": "v0.2.15",
+                "draft": false,
+                "assets": [
+                  {"name": "DiPlay-0.2.15.apk", "browser_download_url": ""},
+                  {"name": "SHA256SUMS.txt", "browser_download_url": "https://github.com/shihabal3amri/DiPlay/releases/download/v0.2.14/SHA256SUMS.txt"}
+                ]
+              },
+              {
+                "tag_name": "v0.2.14",
+                "draft": false,
+                "assets": [
+                  {"name": "DiPlay-0.2.14.apk", "browser_download_url": "https://github.com/shihabal3amri/DiPlay/releases/download/v0.2.14/DiPlay-0.2.14.apk"},
+                  {"name": "SHA256SUMS.txt", "browser_download_url": "https://github.com/shihabal3amri/DiPlay/releases/download/v0.2.14/SHA256SUMS.txt"}
+                ]
+              }
+            ]
+        """.trimIndent()
+        val release = UpdateCatalog.parse(json)
+        assertEquals("v0.2.14", release?.tagName)
+    }
+
+    @Test
+    fun skipsReleasesWithMalformedOrNonHttpsAssetUrlsAndFindsSubsequentValidRelease() {
+        val json = """
+            [
+              {
+                "tag_name": "v0.2.16",
+                "draft": false,
+                "assets": [
+                  {"name": "DiPlay-0.2.16.apk", "browser_download_url": "http://github.com/shihabal3amri/DiPlay/releases/download/v0.2.14/DiPlay-0.2.16.apk"},
+                  {"name": "SHA256SUMS.txt", "browser_download_url": "https://github.com/shihabal3amri/DiPlay/releases/download/v0.2.14/SHA256SUMS.txt"}
+                ]
+              },
+              {
+                "tag_name": "v0.2.15",
+                "draft": false,
+                "assets": [
+                  {"name": "DiPlay-0.2.15.apk", "browser_download_url": "not-a-valid-url"},
+                  {"name": "SHA256SUMS.txt", "browser_download_url": "https://github.com/shihabal3amri/DiPlay/releases/download/v0.2.14/SHA256SUMS.txt"}
+                ]
+              },
+              {
+                "tag_name": "v0.2.14",
+                "draft": false,
+                "assets": [
+                  {"name": "DiPlay-0.2.14.apk", "browser_download_url": "https://github.com/shihabal3amri/DiPlay/releases/download/v0.2.14/DiPlay-0.2.14.apk"},
+                  {"name": "SHA256SUMS.txt", "browser_download_url": "https://github.com/shihabal3amri/DiPlay/releases/download/v0.2.14/SHA256SUMS.txt"}
+                ]
+              }
+            ]
+        """.trimIndent()
+        val release = UpdateCatalog.parse(json)
+        assertEquals("v0.2.14", release?.tagName)
     }
 
     @Test
@@ -109,6 +242,36 @@ class UpdateCatalogTest {
             assertNull(url, UpdateCatalog.parse(releaseWith(apkUrl = url)))
             assertNull(url, UpdateCatalog.parse(releaseWith(apkUrl = GITHUB + "x.apk", checksumsUrl = url)))
         }
+    }
+
+@Test
+    fun skipsAnIncompleteReleaseAndReturnsTheNextCompleteOne() {
+        val json = """
+            [
+              {"tag_name": "v0.2.23", "draft": false, "assets": [
+                {"name": "source.zip", "browser_download_url": "https://example.com/source.zip"}
+              ]},
+              {"tag_name": "v0.2.22", "draft": false, "assets": [
+                {"name": "DiPlay-0.2.22.apk", "browser_download_url": "${GITHUB}DiPlay-0.2.22.apk"},
+                {"name": "SHA256SUMS.txt", "browser_download_url": "${GITHUB}SHA256SUMS.txt"}
+              ]}
+            ]
+        """.trimIndent()
+        assertEquals("v0.2.22", UpdateCatalog.parse(json)?.tagName)
+    }
+
+    @Test
+    fun skipsAReleaseWithoutAnAssetsArray() {
+        val json = """
+            [
+              {"tag_name": "v0.2.23", "draft": false},
+              {"tag_name": "v0.2.22", "draft": false, "assets": [
+                {"name": "DiPlay-0.2.22.apk", "browser_download_url": "${GITHUB}DiPlay-0.2.22.apk"},
+                {"name": "SHA256SUMS.txt", "browser_download_url": "${GITHUB}SHA256SUMS.txt"}
+              ]}
+            ]
+        """.trimIndent()
+        assertEquals("v0.2.22", UpdateCatalog.parse(json)?.tagName)
     }
 
     private companion object {

@@ -35,6 +35,8 @@ object AmbientMusicController {
     private var appliedCount = 0L
     private var lastLogMillis = 0L
     private var idleSinceMillis: Long? = null
+    /** The open sink's diagnostic report; lamp pause and resume lines go there as well as to logcat. */
+    @Volatile private var diagnosticSink: ((String) -> Unit)? = null
 
     /**
      * The transport this unit uses, decided at runtime by [LmCarProbe] rather than compiled in.
@@ -53,7 +55,11 @@ object AmbientMusicController {
 
     @Volatile private var sink: AmbientLampSink? = null
 
-    // The 20 Hz lamp update, scheduled only while the feature is on; turning it off restores the lamps by itself.
+    /** Ends any lamp hold (#1332), on the executor; tests record the calls. */
+    @Volatile internal var rebaseLamp: (String) -> Unit = { reason -> sink?.rebase(reason) }
+
+    // The 20 Hz lamp update, scheduled only while the feature (or the car's own rhythm) is on; turning it off
+    // restores the lamps by itself.
     private var ticking: ScheduledFuture<*>? = null
     private const val BAND_INTERVAL_MILLIS = 90L
 
@@ -79,24 +85,33 @@ object AmbientMusicController {
                 lastLogMillis = now
                 AmbientDiagnostics.log("applied=$appliedCount area=${desired.first} color=${desired.second} brightness=${desired.third} colorMode=${settings.colorMode} estimatedBpm=${colors.estimatedBpm?.toInt() ?: 0}")
             }
-        }.also { sink = it }
+        }.also { created ->
+            created.onDiagnostic = { line ->
+                AmbientDiagnostics.log(line)
+                runCatching { diagnosticSink?.invoke(line) }
+            }
+            sink = created
+        }
     }
 
-    @Synchronized fun openSink(context: Context?): Long {
+    @Synchronized fun openSink(context: Context?, diagnostic: (String) -> Unit = {}): Long {
         if (context == null) return 0L
         val token = sequence.incrementAndGet()
         activeSink.set(token)
+        diagnosticSink = diagnostic
         activeRenderer.set(0L)
         executor.execute {
             if (activeSink.get() != token) return@execute
             this.context = context.applicationContext
             settings = AmbientMusicSettings.load(context)
+            sink?.clearMusicalPeak()
             resetColors()
             flow.reset()
             brightnessEnvelope = AmbientMusicBrightness(settings.speed)
             allowed = settings.enabled; envelope = null; playback = null
             idleSinceMillis = longIdle()
-            if (!settings.enabled) restoreOriginal()
+            // A hold never carries into the next CarPlay session, and this session's report says so if it ends one.
+            if (!settings.enabled) restoreOriginal() else rebaseLamp("new CarPlay session")
             updateTicking()
         }
         return token
@@ -115,6 +130,15 @@ object AmbientMusicController {
         }
         return token
     }
+
+    /**
+     * The same stream goes on with a new track or envelope: passes the lamps on from its own [token]. Checked and
+     * passed on in one step with [closeRenderer] and [openRenderer], so a stream that was closed, or that a newer one
+     * has replaced, gets 0 and takes nothing from the newer one.
+     */
+    @Synchronized internal fun reopenRenderer(sink: Long, token: Long, envelope: AmbientMusicEnvelope,
+        playback: () -> Pair<Int, Boolean>): Long =
+        if (token == 0L || token != activeRenderer.get()) 0L else openRenderer(sink, envelope, playback)
 
     private fun feeding() = settings.carRhythm && settings.carRhythmFeed
 
@@ -201,11 +225,13 @@ object AmbientMusicController {
         executor.execute {
             this.context = context.applicationContext
             settings = AmbientMusicSettings.load(context)
+            sink?.clearMusicalPeak()
             resetColors()
             flow.reset()
             brightnessEnvelope = AmbientMusicBrightness(settings.speed)
             allowed = settings.enabled
-            if (!settings.enabled) restoreOriginal()
+            // The driver's own DiPlay choice always takes effect again, even during a hold.
+            if (!settings.enabled) restoreOriginal() else rebaseLamp("DiPlay settings changed")
             updateTicking()
         }
     }
@@ -226,6 +252,7 @@ object AmbientMusicController {
     @Synchronized fun closeSink(token: Long) {
         if (token == 0L || !activeSink.compareAndSet(token, 0L)) return
         activeRenderer.set(0L)
+        diagnosticSink = null
         executor.execute {
             if (activeSink.get() != 0L) return@execute
             allowed = settings.enabled
@@ -275,8 +302,10 @@ object AmbientMusicController {
         val color = if (target == AmbientMusicTarget.FOLLOW_PLAYBACK && values.colorCycle)
             colors.color(values.colorMode, nowMillis, rms, energy.bassRms) else if (values.colorSource == AmbientColorSource.ALBUM) albumColor ?: 1
             else values.selectedColors.firstOrNull() ?: values.color
+        // Short beats are kept only while following music and only when the driver turned that on.
         val lm = if (!leapmotor) null else leapmotorFrame(target, values, energy, nowMillis, color)
-        lamp.render(AmbientLampFrame(area, color, brightness, lm))
+        lamp.render(AmbientLampFrame(area, color, brightness, lm,
+            keepShortBeat = AmbientMusicActivityPolicy.keepsShortBeats(target, values.keepShortBeats)))
     }
 
     /**

@@ -239,6 +239,10 @@ internal object LeapmotorMediaKeys {
         ) {
             return true
         }
+        if (appContext?.let(WheelLearningStore::musicKeysEnabled) == false) {
+            report("media key ignored (music keys off) source=$source action=$action")
+            return false
+        }
         // A BROADCAST: binding owns the whole bus action; the per-key payload dispatch stays out.
         if (LearnedWheelKeys.broadcastBindingConsumes(source)) {
             report("media key ignored: bus bound by broadcast binding source=$source")

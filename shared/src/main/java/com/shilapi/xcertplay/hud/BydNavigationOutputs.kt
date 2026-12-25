@@ -10,10 +10,12 @@ object BydNavigationOutputs {
         // Honour the driver's manual head-unit pick from the setup guide before anything probes.
         BydOutputSettings.loadLeapmotorUserChoice(context)
         BydBluetoothSuspend.onAppOpened(context)
+        CarMusicLinkDrop.restoreIfNeeded(context)
         BydOemClusterNavi.restoreIfNeeded(context)
         BydDiLink3ClusterOutput.restoreIfNeeded(context)
         com.shilapi.xcertplay.network.WifiScanPause.restoreIfNeeded(context)
-        if (BydStandaloneHudOutput.available(context)) start(context)
+        // A session that runs on the usual outputs keeps them: the Tang L's opt-in waits for the next connection.
+        if (BydStandaloneHudOutput.available(context) && !hud.running && !cluster.running) start(context)
         // Read the battery early, so a reading is ready when CarPlay identifies (see batteryStatus).
         if (BydOutputSettings.batteryToIphoneActive(context)) {
             if (com.shilapi.xcertplay.LmCarProbe.isLeapmotor()) LeapmotorBatteryStatus.start(context)
@@ -37,11 +39,36 @@ object BydNavigationOutputs {
     private val cluster = NavigationOutputWorker("diplay-cluster-output", BydClusterBridge::clear)
     private val fceCluster = NavigationOutputWorker("diplay-fce-cluster-output", FceClusterBridge::clear)
 
-    /** The host reports whether its CarPlay map window is on the cluster (see [BydClusterMapPause]). */
-    fun setClusterMapShown(shown: Boolean) {
-        BydClusterMapPause.clusterMapShown = shown
+    /**
+     * The host reports whether its CarPlay map window is on the cluster, and whether a centre-screen
+     * copy (the centre card or an embedded launcher map) also draws that stream. A copy only stops
+     * the stream pause ([BydClusterMapPause]); the cluster keeps its projection mode.
+     */
+    fun setClusterMapShown(shown: Boolean, mirrored: Boolean) {
+        BydClusterMapPause.clusterMapShown = shown && !mirrored
         BydClusterBridge.setMapShown(shown)
     }
+
+    /** What the host passes to [setClusterMapShown]. */
+    data class ClusterMapSignal(val shown: Boolean, val mirrored: Boolean)
+
+    /**
+     * The host's report, from its presentation, its confirmed ADB cluster route and surface, and
+     * whether any centre-screen copy is up. A copy goes only into [ClusterMapSignal.mirrored] and
+     * never clears [ClusterMapSignal.shown]: the map is still on the cluster, and on DiLink 3 a false
+     * `shown` switches the cluster back to its stock view (AutoContainer 18). In player mode the
+     * copies get no map frames, so they do not count as mirrored.
+     */
+    fun clusterMapSignal(
+        presentation: Boolean,
+        confirmedRoute: Boolean,
+        clusterSurface: Boolean,
+        mirrors: Boolean,
+        player: Boolean,
+    ) = ClusterMapSignal(
+        shown = presentation || (confirmedRoute && clusterSurface),
+        mirrored = mirrors && !player,
+    )
 
     /** The running CarPlay session: told every second whether the cluster currently shows the map. */
     fun setClusterStreamControl(control: (Boolean) -> Unit) { BydClusterMapPause.streamControl = control }
@@ -86,9 +113,16 @@ object BydNavigationOutputs {
         if (com.shilapi.xcertplay.LmCarProbe.isLeapmotor()) LeapmotorParkedState.videoAllowed()
         else BydParkedState.parked(context.applicationContext)
 
+    /** Why the latest [parked] returned null (#1180), or null after a read that worked. */
+    fun gearUnreadable(): GearUnreadable? = BydParkedState.lastUnreadable
+
     fun start(context: Context) {
         val app = context.applicationContext
-        useStandalone = BydStandaloneHudOutput.available(app)
+        val direct = BydStandaloneHudOutput.available(app)
+        // The opt-in can change the route while guidance shows; the outputs left behind get no more frames.
+        if (direct && !useStandalone) { hud.clear(); cluster.clear() }
+        if (!direct && useStandalone) standalone.clear()
+        useStandalone = direct
         if (useStandalone) standalone.start { BydStandaloneNavigationBridge.initialize(app) }
         else {
             hud.start { BydHudBridge.initialize(app) }

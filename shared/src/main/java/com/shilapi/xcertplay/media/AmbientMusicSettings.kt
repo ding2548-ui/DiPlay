@@ -29,8 +29,9 @@ object AmbientMusicSettings {
         // The car's own music rhythm while CarPlay music plays; DiPlay then leaves the lamps to the car.
         val carRhythm: Boolean = false,
         // Sends the played music's spectrum to the car for that rhythm, where the car makes none of its own.
-        val carRhythmFeed: Boolean = false)
-
+        val carRhythmFeed: Boolean = false,
+        // Experimental, off: a short beat between two lamp writes is kept for the next write while following music.
+        val keepShortBeats: Boolean = false)
     fun load(context: Context): Values {
         val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         fun boolean(key: String, fallback: Boolean) = runCatching { p.getBoolean(key, fallback) }.getOrDefault(fallback)
@@ -56,6 +57,7 @@ object AmbientMusicSettings {
                         idle = runCatching { AmbientIdleBehavior.valueOf(text("idle", "STEADY")) }.getOrDefault(AmbientIdleBehavior.STEADY),
             carRhythm = boolean("carRhythm", false),
             carRhythmFeed = boolean("carRhythmFeed", false),
+            keepShortBeats = boolean("keepShortBeats", false),
                     )
     }
     fun save(context: Context, values: Values) {
@@ -71,7 +73,8 @@ object AmbientMusicSettings {
             .putInt("flowBrightness", values.flowBrightness
                 .coerceIn(FLOW_BRIGHTNESS_RANGE.first, FLOW_BRIGHTNESS_RANGE.last))
             .putInt("area", values.area.coerceIn(1, 3)).putBoolean("carRhythm", values.carRhythm)
-            .putBoolean("carRhythmFeed", values.carRhythmFeed).apply()
+            .putBoolean("carRhythmFeed", values.carRhythmFeed)
+            .putBoolean("keepShortBeats", values.keepShortBeats).apply()
         AmbientMusicController.settingsChanged(context)
     }
 }
