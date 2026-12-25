@@ -102,6 +102,9 @@ class MapSurfaceServiceTest {
             assertTrue("Xiaoling mirror key must be source-following",
                 outputs.keys.single().startsWith(MapMirrors.XIAOLING_PREFIX))
 
+            // MapMirrors outlives a test; without this an earlier one can leave the stream active and no STATE follows.
+            MapMirrors.setStreamActive(false)
+            shadowOf(Looper.getMainLooper()).idle()
             // MUSIC carries no video stream: even when the main stream is reported active, active must
             // stay false so the client does not wait for a frame it will never receive.
             ClusterScreenProfile.setSource(service, ClusterScreenProfile.Source.MUSIC)

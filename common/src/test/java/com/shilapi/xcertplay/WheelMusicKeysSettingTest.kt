@@ -11,6 +11,7 @@ import com.shilapi.xcertplay.hud.BydOutputSettings
 import com.shilapi.xcertplay.transport.Iap2IdentificationConfig
 import com.shilapi.xcertplay.orchestration.CarPlayController
 import com.shilapi.xcertplay.orchestration.CarPlayRuntimeConfig
+import com.shilapi.xcertplay.orchestration.MfiTarget
 import org.junit.After
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -27,7 +28,8 @@ class WheelMusicKeysSettingTest {
     private val context: Context = RuntimeEnvironment.getApplication()
     private val reports = mutableListOf<String>()
     private val controller = CarPlayController(context,
-        CarPlayRuntimeConfig(identification = Iap2IdentificationConfig("test", "test", "test", "test", "1", "1", 3)),
+        CarPlayRuntimeConfig(mfiTarget = MfiTarget.LOCAL,
+            identification = Iap2IdentificationConfig("test", "test", "test", "test", "1", "1", 3)),
         AirPlayConfig("test", "02:00:00:00:00:02", "02:00:00:00:00:01", "1", AirPlayDisplayConfig(800, 480)),
         AirPlayIdentity.generate(), PairingStore(), object : AirPlaySessionListener {}, object : AirPlayMediaHandler {}, {})
 
